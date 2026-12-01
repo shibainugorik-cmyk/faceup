@@ -72,7 +72,7 @@ extension CIImage {
     /// Режим наложения сплошного цвета (CIMultiplyBlendMode, CISoftLightBlendMode …)
     func blendMode(_ name: String, color: CIColor) -> CIImage {
         CIImage(color: color).cropped(to: extent)
-            .applyingFilter(name, [kCIInputBackgroundImageKey: self])
+            .applyingFilter(name, parameters: [kCIInputBackgroundImageKey: self])
             .cropped(to: extent)
     }
 
