@@ -1,0 +1,27 @@
+name: FaceUp
+options:
+  bundleIdPrefix: ru.onlineopora
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  FaceUp:
+    type: application
+    platform: iOS
+    sources: [FaceUp]
+    info:
+      path: FaceUp/Info.plist
+      properties:
+        CFBundleDisplayName: FaceUp
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        NSPhotoLibraryAddUsageDescription: Сохранять обработанные фото
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ru.onlineopora.faceup
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
