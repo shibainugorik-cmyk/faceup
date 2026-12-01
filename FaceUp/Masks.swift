@@ -67,7 +67,7 @@ final class FaceMasks {
 
     /// Пиксели «цвета кожи» по всему кадру
     lazy var skinTone: CIImage = self.base
-        .applyingFilter("CIColorCubeWithColorSpace", [
+        .applyingFilter("CIColorCubeWithColorSpace", parameters: [
             "inputCubeDimension": 32,
             "inputCubeData": self.skinCube,
             "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!

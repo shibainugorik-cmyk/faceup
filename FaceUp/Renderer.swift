@@ -200,14 +200,14 @@ final class Renderer: @unchecked Sendable {
         let noise = random
             .transformed(by: CGAffineTransform(scaleX: grain, y: grain))
             .cropped(to: ext)
-            .applyingFilter("CIColorMatrix", [
+            .applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: a * 0.33, y: a * 0.33, z: a * 0.34, w: 0),
                 "inputGVector": CIVector(x: a * 0.33, y: a * 0.33, z: a * 0.34, w: 0),
                 "inputBVector": CIVector(x: a * 0.33, y: a * 0.33, z: a * 0.34, w: 0),
                 "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
                 "inputBiasVector": CIVector(x: 0.5 - a * 0.5, y: 0.5 - a * 0.5, z: 0.5 - a * 0.5, w: 1)
             ])
-        return noise.applyingFilter("CISoftLightBlendMode", [kCIInputBackgroundImageKey: img]).cropped(to: ext)
+        return noise.applyingFilter("CISoftLightBlendMode", parameters: [kCIInputBackgroundImageKey: img]).cropped(to: ext)
     }
 
     // MARK: - Таблица «цвет кожи» (YCbCr)

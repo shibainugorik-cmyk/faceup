@@ -23,7 +23,7 @@ extension CIImage {
     }
 
     func controls(saturation: CGFloat = 1, brightness: CGFloat = 0, contrast: CGFloat = 1) -> CIImage {
-        applyingFilter("CIColorControls", [
+        applyingFilter("CIColorControls", parameters: [
             kCIInputSaturationKey: saturation,
             kCIInputBrightnessKey: brightness,
             kCIInputContrastKey: contrast
@@ -31,16 +31,16 @@ extension CIImage {
     }
 
     func exposure(_ ev: CGFloat) -> CIImage {
-        applyingFilter("CIExposureAdjust", [kCIInputEVKey: ev])
+        applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: ev])
     }
 
     func vibrance(_ amount: CGFloat) -> CIImage {
-        applyingFilter("CIVibrance", ["inputAmount": amount])
+        applyingFilter("CIVibrance", parameters: ["inputAmount": amount])
     }
 
     /// Умножение каналов + сдвиг (bias)
     func channels(r: CGFloat, g: CGFloat, b: CGFloat, bias: CGFloat = 0) -> CIImage {
-        applyingFilter("CIColorMatrix", [
+        applyingFilter("CIColorMatrix", parameters: [
             "inputRVector": CIVector(x: r, y: 0, z: 0, w: 0),
             "inputGVector": CIVector(x: 0, y: g, z: 0, w: 0),
             "inputBVector": CIVector(x: 0, y: 0, z: b, w: 0),
@@ -52,7 +52,7 @@ extension CIImage {
     /// Плавный переход к другому изображению (t = 0…1)
     func mixed(with other: CIImage, _ t: CGFloat) -> CIImage {
         guard t > 0.001 else { return self }
-        return applyingFilter("CIDissolveTransition", [
+        return applyingFilter("CIDissolveTransition", parameters: [
             kCIInputTargetImageKey: other,
             kCIInputTimeKey: min(1, t)
         ]).cropped(to: extent)
@@ -63,7 +63,7 @@ extension CIImage {
         guard amount > 0.001 else { return self }
         let a = min(1, amount)
         let m = a >= 0.999 ? mask : mask.channels(r: a, g: a, b: a)
-        return effect.applyingFilter("CIBlendWithMask", [
+        return effect.applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: self,
             kCIInputMaskImageKey: m
         ]).cropped(to: extent)
@@ -77,18 +77,18 @@ extension CIImage {
     }
 
     func times(_ other: CIImage) -> CIImage {
-        applyingFilter("CIMultiplyCompositing", [kCIInputBackgroundImageKey: other]).cropped(to: extent)
+        applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: other]).cropped(to: extent)
     }
 
     var inverted: CIImage { applyingFilter("CIColorInvert") }
 
     func glow(radius: CGFloat, amount: CGFloat) -> CIImage {
-        let screen = blurred(radius).applyingFilter("CIScreenBlendMode", [kCIInputBackgroundImageKey: self])
+        let screen = blurred(radius).applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: self])
         return mixed(with: screen.cropped(to: extent), amount)
     }
 
     func vignette(_ intensity: CGFloat) -> CIImage {
-        applyingFilter("CIVignetteEffect", [
+        applyingFilter("CIVignetteEffect", parameters: [
             kCIInputCenterKey: CIVector(x: extent.midX, y: extent.midY),
             kCIInputRadiusKey: min(extent.width, extent.height) * 0.6,
             kCIInputIntensityKey: intensity,
