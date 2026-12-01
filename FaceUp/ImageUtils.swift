@@ -1,5 +1,4 @@
 import UIKit
-import CoreImage
 
 extension UIImage {
     /// Поворачивает фото «как надо» (.up) и уменьшает до maxDimension
@@ -16,83 +15,45 @@ extension UIImage {
     }
 }
 
-extension CIImage {
-    func blurred(_ sigma: CGFloat) -> CIImage {
-        guard sigma > 0.3 else { return self }
-        return clampedToExtent().applyingGaussianBlur(sigma: Double(sigma)).cropped(to: extent)
-    }
+/// Плёночное зерно — считается прямо на телефоне, мгновенно и бесплатно
+enum Grain {
+    static func apply(_ image: UIImage, amount: Double) -> UIImage {
+        guard amount > 0.001, let cg = image.cgImage else { return image }
+        let w = cg.width, h = cg.height, bpr = w * 4
+        guard let cs = CGColorSpace(name: CGColorSpace.sRGB) else { return image }
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        var pixels = [UInt8](repeating: 0, count: bpr * h)
 
-    func controls(saturation: CGFloat = 1, brightness: CGFloat = 0, contrast: CGFloat = 1) -> CIImage {
-        applyingFilter("CIColorControls", parameters: [
-            kCIInputSaturationKey: saturation,
-            kCIInputBrightnessKey: brightness,
-            kCIInputContrastKey: contrast
-        ])
-    }
+        let drawn = pixels.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: bpr, space: cs, bitmapInfo: info) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return image }
 
-    func exposure(_ ev: CGFloat) -> CIImage {
-        applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: ev])
-    }
+        // Монохромное зерно с мягким (треугольным) распределением, макс. ±28 уровней
+        let amp = amount * 28
+        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+        pixels.withUnsafeMutableBufferPointer { p in
+            var i = 0
+            let n = p.count
+            while i < n {
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let r1 = Double((seed >> 40) & 0xFFFF) / 65535.0
+                let r2 = Double((seed >> 20) & 0xFFFF) / 65535.0
+                let delta = Int(((r1 + r2) - 1.0) * amp)
+                p[i] = UInt8(clamping: Int(p[i]) + delta)
+                p[i + 1] = UInt8(clamping: Int(p[i + 1]) + delta)
+                p[i + 2] = UInt8(clamping: Int(p[i + 2]) + delta)
+                i += 4
+            }
+        }
 
-    func vibrance(_ amount: CGFloat) -> CIImage {
-        applyingFilter("CIVibrance", parameters: ["inputAmount": amount])
-    }
-
-    /// Умножение каналов + сдвиг (bias)
-    func channels(r: CGFloat, g: CGFloat, b: CGFloat, bias: CGFloat = 0) -> CIImage {
-        applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: r, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: g, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: b, w: 0),
-            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-            "inputBiasVector": CIVector(x: bias, y: bias, z: bias, w: 0)
-        ])
-    }
-
-    /// Плавный переход к другому изображению (t = 0…1)
-    func mixed(with other: CIImage, _ t: CGFloat) -> CIImage {
-        guard t > 0.001 else { return self }
-        return applyingFilter("CIDissolveTransition", parameters: [
-            kCIInputTargetImageKey: other,
-            kCIInputTimeKey: min(1, t)
-        ]).cropped(to: extent)
-    }
-
-    /// Накладывает effect поверх self по маске с силой amount
-    func blend(_ effect: CIImage, mask: CIImage, amount: CGFloat) -> CIImage {
-        guard amount > 0.001 else { return self }
-        let a = min(1, amount)
-        let m = a >= 0.999 ? mask : mask.channels(r: a, g: a, b: a)
-        return effect.applyingFilter("CIBlendWithMask", parameters: [
-            kCIInputBackgroundImageKey: self,
-            kCIInputMaskImageKey: m
-        ]).cropped(to: extent)
-    }
-
-    /// Режим наложения сплошного цвета (CIMultiplyBlendMode, CISoftLightBlendMode …)
-    func blendMode(_ name: String, color: CIColor) -> CIImage {
-        CIImage(color: color).cropped(to: extent)
-            .applyingFilter(name, parameters: [kCIInputBackgroundImageKey: self])
-            .cropped(to: extent)
-    }
-
-    func times(_ other: CIImage) -> CIImage {
-        applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: other]).cropped(to: extent)
-    }
-
-    var inverted: CIImage { applyingFilter("CIColorInvert") }
-
-    func glow(radius: CGFloat, amount: CGFloat) -> CIImage {
-        let screen = blurred(radius).applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: self])
-        return mixed(with: screen.cropped(to: extent), amount)
-    }
-
-    func vignette(_ intensity: CGFloat) -> CIImage {
-        applyingFilter("CIVignetteEffect", parameters: [
-            kCIInputCenterKey: CIVector(x: extent.midX, y: extent.midY),
-            kCIInputRadiusKey: min(extent.width, extent.height) * 0.6,
-            kCIInputIntensityKey: intensity,
-            "inputFalloff": 0.6
-        ]).cropped(to: extent)
+        let result = pixels.withUnsafeMutableBytes { buf -> CGImage? in
+            CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                      bytesPerRow: bpr, space: cs, bitmapInfo: info)?.makeImage()
+        }
+        return result.map { UIImage(cgImage: $0) } ?? image
     }
 }

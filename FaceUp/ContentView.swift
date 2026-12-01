@@ -10,9 +10,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             header
             canvas
-            if model.hasImage {
-                controls
-            }
+            if model.hasImage { controls }
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
@@ -25,32 +23,35 @@ struct ContentView: View {
                 pickerItem = nil
             }
         }
+        .sheet(isPresented: $model.showSettings) {
+            SettingsView(model: model)
+        }
         .alert(model.message ?? "", isPresented: Binding(
             get: { model.message != nil },
             set: { if !$0 { model.message = nil } }
         )) {
             Button("OK", role: .cancel) {}
         }
+        .onAppear {
+            if !model.hasKey { model.showSettings = true }
+        }
     }
 
     // MARK: - Шапка
 
     private var header: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: 18) {
             PhotosPicker(selection: $pickerItem, matching: .images) {
                 Image(systemName: "photo.on.rectangle.angled")
             }
+            Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                .disabled(model.history.isEmpty || model.isWorking)
             Spacer()
             Text("FaceUp").font(.headline)
             Spacer()
-            Button { model.resetAll() } label: {
-                Image(systemName: "arrow.uturn.backward")
-            }
-            .disabled(!model.hasImage)
-            Button { model.save() } label: {
-                Image(systemName: "square.and.arrow.down")
-            }
-            .disabled(!model.hasImage)
+            Button { model.showSettings = true } label: { Image(systemName: "gearshape") }
+            Button { model.save() } label: { Image(systemName: "square.and.arrow.down") }
+                .disabled(!model.hasImage || model.isWorking)
         }
         .font(.title3)
         .foregroundStyle(.white)
@@ -62,7 +63,7 @@ struct ContentView: View {
 
     private var canvas: some View {
         ZStack {
-            if let image = showOriginal ? model.original : (model.preview ?? model.original) {
+            if let image = showOriginal ? model.original : model.displayed {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
@@ -78,36 +79,41 @@ struct ContentView: View {
                     .foregroundStyle(.white.opacity(0.8))
                 }
             }
-            if model.isBusy {
-                ProgressView().controlSize(.large).tint(.white)
+            if model.isWorking {
+                VStack(spacing: 12) {
+                    ProgressView().controlSize(.large).tint(.white)
+                    Text("Нейросеть работает…").font(.subheadline)
+                }
+                .padding(24)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .topLeading) {
             if showOriginal {
-                Text("До")
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding()
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if model.hasImage && !model.faceFound {
-                Text("Лицо не найдено — доступен только «Шум»")
-                    .font(.footnote)
-                    .padding(8)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding()
+                badge("До")
+            } else if !model.history.isEmpty {
+                badge("Правок: \(model.history.count)")
             }
         }
     }
 
-    // MARK: - Панель инструментов
+    private func badge(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote.weight(.semibold))
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(.ultraThinMaterial, in: Capsule())
+            .padding()
+    }
+
+    // MARK: - Панель
 
     private var controls: some View {
         VStack(spacing: 12) {
-            sliderRow
+            focusedControl
+            if !model.selectionSummary.isEmpty || !model.customPrompt.isEmpty {
+                applyBar
+            }
             toolsRow
             categoriesRow
         }
@@ -115,24 +121,65 @@ struct ContentView: View {
         .background(Color(white: 0.08).ignoresSafeArea(edges: .bottom))
     }
 
-    private var sliderRow: some View {
-        let tool = model.selectedTool
-        return HStack(spacing: 10) {
-            Text(tool.title)
-                .font(.subheadline)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(width: 110, alignment: .leading)
-            Slider(value: Binding(
-                get: { model.value(tool) * 100 },
-                set: { model.setValue($0 / 100, for: tool) }
-            ), in: tool.isBipolar ? -100...100 : 0...100)
-            .tint(.pink)
-            Text("\(Int((model.value(tool) * 100).rounded()))")
-                .font(.subheadline.monospacedDigit())
-                .frame(width: 40, alignment: .trailing)
+    @ViewBuilder
+    private var focusedControl: some View {
+        let tool = model.focusedTool
+        switch tool {
+        case .noise:
+            HStack(spacing: 10) {
+                Text("Шум").font(.subheadline).frame(width: 60, alignment: .leading)
+                Slider(value: $model.grain, in: 0...1).tint(.pink)
+                Text("\(Int(model.grain * 100))")
+                    .font(.subheadline.monospacedDigit())
+                    .frame(width: 36, alignment: .trailing)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal)
+        case .custom:
+            TextField("Опиши, что изменить: «рыжие волосы», «улыбка»…", text: $model.customPrompt, axis: .vertical)
+                .lineLimit(1...3)
+                .padding(10)
+                .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal)
+        default:
+            HStack(spacing: 8) {
+                ForEach(tool.levels, id: \.self) { level in
+                    let selected = model.level(of: tool) == level
+                    Button { model.toggle(tool, level: level) } label: {
+                        Text(tool.levelTitle(level))
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(selected ? Color.pink : Color(white: 0.18), in: RoundedRectangle(cornerRadius: 10))
+                            .foregroundStyle(.white)
+                    }
+                }
+            }
+            .padding(.horizontal)
         }
-        .foregroundStyle(.white)
+    }
+
+    private var applyBar: some View {
+        HStack(spacing: 10) {
+            Button { model.clearSelections() } label: {
+                Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.white.opacity(0.6))
+            }
+            Text(model.selectionSummary.isEmpty ? "Свой запрос" : model.selectionSummary)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.8))
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { model.apply() } label: {
+                Text("Применить")
+                    .font(.subheadline.weight(.bold))
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(model.canApply ? Color.pink : Color.gray, in: Capsule())
+                    .foregroundStyle(.white)
+            }
+            .disabled(!model.canApply)
+        }
         .padding(.horizontal)
     }
 
@@ -140,19 +187,19 @@ struct ContentView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(Tool.tools(in: model.category)) { tool in
-                    let selected = model.selectedTool == tool
-                    Button { model.selectedTool = tool } label: {
+                    let focused = model.focusedTool == tool
+                    let active = model.level(of: tool) != nil || (tool == .noise && model.grain > 0)
+                        || (tool == .custom && !model.customPrompt.isEmpty)
+                    Button { model.focusedTool = tool } label: {
                         HStack(spacing: 5) {
                             Text(tool.title)
-                            if model.value(tool) != 0 {
-                                Circle().fill(Color.pink).frame(width: 6, height: 6)
-                            }
+                            if active { Circle().fill(Color.pink).frame(width: 6, height: 6) }
                         }
                         .font(.footnote.weight(.medium))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(selected ? Color.white : Color(white: 0.18), in: Capsule())
-                        .foregroundStyle(selected ? Color.black : Color.white)
+                        .background(focused ? Color.white : Color(white: 0.18), in: Capsule())
+                        .foregroundStyle(focused ? Color.black : Color.white)
                     }
                 }
             }
@@ -175,6 +222,69 @@ struct ContentView: View {
                 }
             }
             .padding(.horizontal)
+        }
+    }
+}
+
+// MARK: - Настройки
+
+struct SettingsView: View {
+    @ObservedObject var model: EditorModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var key = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField("Ключ fal.ai", text: $key)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Вставить из буфера") {
+                        if let s = UIPasteboard.general.string { key = s }
+                    }
+                    if let url = URL(string: "https://fal.ai/dashboard/keys") {
+                        Link("Получить ключ на fal.ai", destination: url)
+                    }
+                } header: {
+                    Text("Ключ API")
+                } footer: {
+                    Text(model.hasKey ? "Ключ сохранён на этом iPhone." : "Ключ хранится только на этом iPhone.")
+                }
+
+                Section("Нейросеть") {
+                    Picker("Модель", selection: $model.modelRaw) {
+                        ForEach(AIModel.allCases) { m in
+                            Text(m.title).tag(m.rawValue)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    if model.model.supportsResolution {
+                        Picker("Размер результата", selection: $model.resolution) {
+                            Text("1K").tag("1K")
+                            Text("2K (×1.5 цена)").tag("2K")
+                        }
+                    }
+                }
+
+                Section {
+                    Text("Отметь несколько эффектов и нажми «Применить» — они выполнятся за один раз и одну оплату. Зажми фото, чтобы увидеть оригинал. ↩︎ отменяет последнюю правку.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Настройки")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") {
+                        model.saveKey(key)
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear { key = model.apiKey }
         }
     }
 }

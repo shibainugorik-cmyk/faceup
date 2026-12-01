@@ -1,116 +1,164 @@
 import SwiftUI
 import UIKit
-import CoreImage
-
-private struct LoadResult: @unchecked Sendable {
-    let full: UIImage
-    let preview: UIImage
-    let face: Face?
-    let mask: CIImage?
-}
 
 @MainActor
 final class EditorModel: ObservableObject {
+    // Фото
     @Published private(set) var original: UIImage?
-    @Published private(set) var preview: UIImage?
-    @Published private(set) var values: [Tool: Double] = [:]
-    @Published var category: ToolCategory = .effects
-    @Published var selectedTool: Tool = .noise
-    @Published private(set) var faceFound = true
-    @Published private(set) var isBusy = false
+    @Published private(set) var history: [UIImage] = []
+    @Published private(set) var displayed: UIImage?
+
+    // Выбор инструментов
+    @Published var category: ToolCategory = .hair
+    @Published var focusedTool: Tool = .hairVolume
+    @Published private(set) var selections: [Tool: Int] = [:]
+    @Published var customPrompt = ""
+    @Published var grain: Double = 0 { didSet { refreshDisplay() } }
+
+    // Состояние
+    @Published private(set) var isWorking = false
     @Published var message: String?
+    @Published var showSettings = false
 
-    var hasImage: Bool { original != nil }
-
-    private var fullImage: UIImage?
-    private var face: Face?
-    private var personMask: CIImage?
-    private let renderer = Renderer()
-    private var isRendering = false
-    private var needsRender = false
-
-    func value(_ tool: Tool) -> Double { values[tool] ?? 0 }
-
-    func setValue(_ x: Double, for tool: Tool) {
-        let x = (x * 100).rounded() / 100
-        if tool.isImpression && x != 0 {
-            for other in Tool.impressions where other != tool { values[other] = nil }
-        }
-        values[tool] = x == 0 ? nil : x
-        scheduleRender()
+    // Настройки
+    @Published var apiKey: String = KeyStore.load()
+    @Published var modelRaw: String = UserDefaults.standard.string(forKey: "model") ?? AIModel.nanoBanana2.rawValue {
+        didSet { UserDefaults.standard.set(modelRaw, forKey: "model") }
     }
+    @Published var resolution: String = UserDefaults.standard.string(forKey: "resolution") ?? "1K" {
+        didSet { UserDefaults.standard.set(resolution, forKey: "resolution") }
+    }
+
+    var model: AIModel { AIModel(rawValue: modelRaw) ?? .nanoBanana2 }
+    var current: UIImage? { history.last ?? original }
+    var hasImage: Bool { original != nil }
+    var hasKey: Bool { !apiKey.trimmingCharacters(in: .whitespaces).isEmpty }
+    var canApply: Bool {
+        !isWorking && hasImage &&
+        (selections.keys.contains { $0.isAI } || !customPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+    var selectionSummary: String {
+        Tool.allCases.compactMap { t in
+            selections[t].map { "\(t.title) \(t.levelShort($0))" }
+        }.joined(separator: " · ")
+    }
+
+    private var displayTask: Task<Void, Never>?
+
+    // MARK: - Выбор
 
     func selectCategory(_ c: ToolCategory) {
         category = c
-        selectedTool = Tool.tools(in: c).first ?? selectedTool
+        focusedTool = Tool.tools(in: c).first ?? focusedTool
     }
 
-    func resetAll() {
-        values = [:]
-        scheduleRender()
+    func level(of tool: Tool) -> Int? { selections[tool] }
+
+    func toggle(_ tool: Tool, level: Int) {
+        if selections[tool] == level {
+            selections[tool] = nil
+            return
+        }
+        // Импрессии — это разные причёски, одновременно только одна
+        if tool.isImpression {
+            for other in Tool.impressions where other != tool { selections[other] = nil }
+        }
+        selections[tool] = level
     }
+
+    func clearSelections() { selections = [:]; customPrompt = "" }
+
+    func saveKey(_ key: String) {
+        KeyStore.save(key)
+        apiKey = KeyStore.load()
+    }
+
+    // MARK: - Фото
 
     func load(_ data: Data) async {
-        isBusy = true
-        let result = await Task.detached(priority: .userInitiated) { () -> LoadResult? in
-            guard let raw = UIImage(data: data) else { return nil }
-            let full = raw.normalized(maxDimension: 3000)
-            let small = full.normalized(maxDimension: 1200)
-            guard let cg = small.cgImage else { return nil }
-            let analysis = FaceAnalyzer.analyze(cg)
-            return LoadResult(full: full, preview: small, face: analysis.face, mask: analysis.personMask)
+        isWorking = true
+        let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            UIImage(data: data)?.normalized(maxDimension: 2048)
         }.value
-        isBusy = false
-
-        guard let result = result else {
+        isWorking = false
+        guard let image = image else {
             message = "Не удалось открыть фото"
             return
         }
-        fullImage = result.full
-        original = result.preview
-        preview = result.preview
-        face = result.face
-        personMask = result.mask
-        faceFound = result.face != nil
-        values = [:]
+        original = image
+        history = []
+        selections = [:]
+        customPrompt = ""
+        refreshDisplay()
     }
 
-    private func scheduleRender() {
-        guard let source = original else { return }
-        if isRendering {
-            needsRender = true
+    func undo() {
+        guard !history.isEmpty else { return }
+        history.removeLast()
+        refreshDisplay()
+    }
+
+    func backToOriginal() {
+        history = []
+        refreshDisplay()
+    }
+
+    func apply() {
+        guard canApply, let base = current else { return }
+        guard hasKey else {
+            message = "Сначала вставь ключ fal.ai в настройках"
+            showSettings = true
             return
         }
-        isRendering = true
-        needsRender = false
-        let input = RenderInput(image: source, face: face, personMask: personMask, values: values)
-        let renderer = self.renderer
-        Task.detached(priority: .userInitiated) {
-            let cg = renderer.render(input)
-            await MainActor.run {
-                if let cg = cg { self.preview = UIImage(cgImage: cg) }
-                self.isRendering = false
-                if self.needsRender { self.scheduleRender() }
+        guard let prompt = PromptBuilder.build(selections: selections, custom: customPrompt) else { return }
+        isWorking = true
+        let key = apiKey, model = self.model, res = resolution
+        Task {
+            do {
+                let result = try await FalClient.edit(image: base, prompt: prompt, model: model,
+                                                      resolution: res, apiKey: key)
+                history.append(result)
+                if history.count > 20 { history.removeFirst() }
+                clearSelections()
+                refreshDisplay()
+            } catch {
+                message = error.localizedDescription
             }
+            isWorking = false
+        }
+    }
+
+    private func refreshDisplay() {
+        guard let image = current else { displayed = nil; return }
+        let amount = grain
+        if amount <= 0.001 {
+            displayTask?.cancel()
+            displayed = image
+            return
+        }
+        displayTask?.cancel()
+        displayTask = Task {
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            if Task.isCancelled { return }
+            let result = await Task.detached(priority: .userInitiated) {
+                Grain.apply(image, amount: amount)
+            }.value
+            if Task.isCancelled { return }
+            displayed = result
         }
     }
 
     func save() {
-        guard let full = fullImage, !isBusy else { return }
-        isBusy = true
-        let input = RenderInput(image: full, face: face, personMask: personMask, values: values)
-        let renderer = self.renderer
-        Task.detached(priority: .userInitiated) {
-            let cg = renderer.render(input)
-            await MainActor.run {
-                self.isBusy = false
-                guard let cg = cg else {
-                    self.message = "Не удалось сохранить"
-                    return
-                }
-                UIImageWriteToSavedPhotosAlbum(UIImage(cgImage: cg), nil, nil, nil)
-                self.message = "Сохранено в «Фото»"
-            }
+        guard let image = current, !isWorking else { return }
+        isWorking = true
+        let amount = grain
+        Task {
+            let final = await Task.detached(priority: .userInitiated) {
+                Grain.apply(image, amount: amount)
+            }.value
+            UIImageWriteToSavedPhotosAlbum(final, nil, nil, nil)
+            isWorking = false
+            message = "Сохранено в «Фото»"
         }
     }
 }
